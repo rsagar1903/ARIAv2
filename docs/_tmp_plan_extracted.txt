@@ -1,0 +1,343 @@
+﻿RIG Troubleshooting Chatbot
+End-to-End System Implementation Plan
+
+Document Type:  Comprehensive Technical Implementation Specification
+Confirmed Approaches:  Problem 1 → Approach 3 (Feedback-Augmented Hybrid Retrieval)  |  Problem 2 → Approach 2 (LLM-Based Meta-Reasoning)
+Prepared:  March 2026
+Classification:  Internal – Air-Gapped Deployment
+
+Table of Contents
+
+1.  Executive Summary & Confirmed Approach Decisions
+2.  System Architecture Overview
+3.  Technology Stack for Air-Gapped Deployment
+4.  User Management & Role-Based Access Control
+5.  Storage System Design
+6.  Chat Interface & Conversation History
+7.  The Feedback-to-Knowledge Pipeline
+8.  Admin Escalation Dashboard
+9.  Admin Knowledge Base Management
+10.  RAG Pipeline: Approach 3 (Hybrid Retrieval)
+11.  RAG Pipeline: Approach 2 (LLM Meta-Reasoning)
+12.  Re-Learning & Continuous Improvement Pipeline
+13.  API Architecture & Endpoint Catalogue
+14.  UI/UX Design Specification
+15.  Security Architecture for Air-Gapped Systems
+16.  Data Flow Diagrams
+17.  Implementation Roadmap & Phase Plan
+
+1. Executive Summary & Confirmed Approach Decisions
+This document provides a complete end-to-end implementation specification for the RIG Troubleshooting Chatbot system. It covers every layer of the product: user authentication, role-based access control, storage strategy for an air-gapped environment, the chat experience, the feedback-to-knowledge pipeline, the administrator dashboard, and the RAG engine incorporating the two confirmed algorithmic approaches.
+
+1.1 Confirmed Algorithmic Decisions
+
+1.2 New Features Confirmed in This Specification
+Dual-role user system: Administrator and Field User, with separate UIs and privilege sets.
+Administrators create and manage user credentials — no self-registration.
+Chat history sidebar identical in concept to ChatGPT / Claude — all previous conversations listed per user.
+Structured "Log This Case" dialogue box triggered when a user marks a response as Helpful — pre-fills solution, bug description and date; blocks editing for regular users; feeds the CSV/XLSX knowledge base; and simultaneously kicks off a re-learning cycle.
+Shared Admin Escalation Dashboard — all admins see all escalated cases in real time; admin provides a solution through a dialogue box; that solution enters the knowledge base.
+Admin suo-moto knowledge entry — admin can add a new bug/solution record directly without waiting for a user query.
+
+2. System Architecture Overview
+The system is a three-tier application deployed entirely within an air-gapped network. All components run on internal servers with no external internet dependency. The three tiers are: (1) the React frontend served from a local Nginx instance, (2) a FastAPI backend that hosts all business logic and LLM orchestration, and (3) a set of local data stores covering relational data, vector embeddings, and file-based knowledge artifacts.
+
+2.1 High-Level Layer Map
+
+2.2 Principle of Separation of Concerns
+The system enforces a clean boundary between the user-facing domain and the administrator domain at every layer: the frontend serves entirely different route bundles for each role; the backend enforces role checks on every protected endpoint via JWT claims; and the database uses row-level ownership columns to ensure users can only query their own data.
+
+3. Technology Stack for Air-Gapped Deployment
+Because the system is air-gapped, all dependencies must be available locally. The following choices were made specifically to avoid external network calls at runtime.
+
+
+4. User Management & Role-Based Access Control
+4.1 Role Definitions
+
+4.2 Administrator Account Creation Flow
+There is no public registration. The very first administrator account is seeded during system setup via a one-time CLI command. All subsequent accounts — both user and admin — are created by an existing administrator through the Admin UI. The workflow is as follows:
+Administrator logs into the Admin UI and navigates to the User Management section.
+Administrator fills in the new user's Full Name, Employee ID (or username), Role (User or Admin), and a temporary password.
+The backend hashes the password with bcrypt and stores the new record in the users table with is_active = true and force_password_change = true.
+On first login the new user is redirected to a mandatory password change screen. They set their own permanent password.
+After password change, force_password_change is flipped to false and the user is redirected to the appropriate home screen based on their role.
+
+4.3 Authentication Flow
+The system uses JWT (JSON Web Tokens) with a short-lived access token (60 minutes) and a longer-lived refresh token (7 days). Both tokens are stored in HTTP-only cookies to prevent JavaScript access, which mitigates XSS attacks.
+
+4.3.1 Login Sequence
+User submits username and password to POST /api/auth/login.
+Backend queries the users table, verifies the bcrypt hash.
+If valid, the backend issues an access_token (JWT, 60 min) containing the claims: user_id, role, username.
+A refresh_token (JWT, 7 days) is also issued.
+Both tokens are returned as HTTP-only secure cookies.
+The frontend reads the role claim from the access token and renders the correct UI bundle: User Home or Admin Home.
+All subsequent API requests include the access token cookie; the backend middleware validates signature and expiry on every request.
+When the access token expires, the frontend silently calls POST /api/auth/refresh using the refresh token to obtain a new access token.
+
+5. Storage System Design
+The system uses three complementary storage systems, each optimised for a specific type of data. Together they provide a complete persistence layer analogous to what commercial products like ChatGPT use — but entirely on-premises.
+
+5.1 Relational Database (PostgreSQL)
+PostgreSQL handles all structured data: user accounts, chat sessions, messages, feedback events, and escalations.
+
+5.1.1 users Table
+
+5.1.2 chat_sessions Table
+Each entry represents one conversation thread. This is the equivalent of a "conversation" in ChatGPT or Claude — the unit that appears as a row in the left-hand sidebar.
+
+5.1.3 chat_messages Table
+
+5.1.4 feedback_events Table
+
+5.1.5 knowledge_log Table
+This is the structured record created whenever a user or admin completes the "Log This Case" dialogue. It mirrors the columns of the original CSV/XLSX knowledge file and serves as the authoritative source of truth before the file is updated.
+
+5.1.6 escalations Table
+
+5.2 Vector Database (ChromaDB)
+ChromaDB runs in persistent local mode, storing all data to a directory on the server filesystem. Each document in the collection represents one historical case. The metadata stored alongside each embedding drives the Approach 3 hybrid scoring formula.
+
+5.2.1 ChromaDB Collection Schema
+
+5.3 Knowledge File Store (CSV / XLSX)
+The original CSV/XLSX file is the human-readable master record of all known bugs and solutions. It is stored on the server filesystem. The system appends a new row every time a case is logged through the dialogue box. The file is never overwritten — only appended. A versioned backup is created daily by a cron job.
+
+
+6. Chat Interface & Conversation History
+The chat experience is modelled on the layout used by Claude.ai and ChatGPT: a persistent left sidebar listing all previous conversations, and a main content area showing the active conversation. This design is implemented identically for both user and admin roles, though the admin has additional controls visible.
+
+6.1 Conversation Sidebar
+When a user logs in, the frontend calls GET /api/chat/sessions which returns a list of all their sessions ordered by updated_at descending. Each item in the list shows:
+The auto-generated session title (first 60 characters of the first user message in that session).
+A relative timestamp (e.g. "2 hours ago", "Yesterday", "15 Feb").
+An escalation badge (red dot) if the session has an open escalation.
+
+The sidebar groups sessions by time period exactly as Claude does: Today, Yesterday, Previous 7 Days, Previous 30 Days, and then by month for older conversations.
+
+6.2 Starting a New Conversation
+User clicks the "New Chat" button at the top of the sidebar.
+The frontend creates a new local session state (empty message list).
+User types a query and presses Send.
+Frontend calls POST /api/chat/message with { session_id: null, content: "..." }.
+The backend creates a new chat_sessions row with a generated title based on the first message.
+The response includes the new session_id; the frontend updates its local state and adds the new session to the sidebar.
+All subsequent messages in this conversation use the same session_id.
+
+6.3 Resuming a Previous Conversation
+User clicks any session in the sidebar.
+Frontend calls GET /api/chat/sessions/{session_id}/messages which returns the full message history.
+All messages are rendered in the chat pane in chronological order.
+User can continue chatting; new messages are appended to the existing session.
+
+6.4 Message Rendering
+Each assistant message renders with the following elements:
+The response text, formatted with markdown rendering (headers, code blocks, bullet points).
+A "Sources" collapsible section showing which historical cases were retrieved (case ID, similarity score, year).
+A "Strategy Used" badge showing SINGLE_BEST / SYNTHESIZE / COMPARE / HIERARCHICAL / ESCALATE.
+A thumbs-up (Helpful) button and a thumbs-down (Not Helpful) button.
+An "Escalate to Admin" button — visible only if the response strategy was ESCALATE or if the user manually wishes to escalate.
+
+7. The Feedback-to-Knowledge Pipeline
+This is the most complex and most valuable workflow in the system. It converts a user's thumbs-up into a structured knowledge record, updates the knowledge file, and immediately triggers the re-learning engine. The flow is designed to require minimal effort from the user while capturing maximum structured information.
+
+7.1 Step-by-Step Flow: User Marks Solution as Helpful
+
+7.2 The "Log This Case" Dialogue Box — Field Specification
+The dialogue box has two categories of fields: pre-filled and locked (shown in grey with a lock icon), and user-editable fields.
+
+7.2.1 Pre-Filled & Locked Fields (Regular Users Cannot Edit)
+
+7.2.2 User-Editable Fields
+
+7.2.3 Admin Additional Editable Fields (visible only to admin)
+When an administrator opens the same dialogue (after a helpful click or through the escalation dashboard), they see all the above plus:
+All pre-filled fields become editable, allowing correction of any AI errors.
+A "Verified by Admin" toggle that marks this record as administratively reviewed.
+A "Priority Level" dropdown: Critical / High / Medium / Low.
+
+7.3 Not-Helpful Feedback Flow
+When the user clicks the thumbs-down (Not Helpful) button, a simpler flow runs:
+A small modal opens with two optional fields: "Why wasn't this helpful?" (free text) and "What would have been more helpful?" (free text).
+User can optionally fill these in and clicks Submit (or just closes the modal).
+The backend creates a feedback_events row with type = "not_helpful".
+The Celery worker applies a negative weight to the relevance_score of the retrieved case IDs, using the Approach 3 update formula.
+No dialogue box for knowledge entry is shown, since a non-helpful response should not be added to the knowledge base.
+An "Escalate to Admin" option is prominently shown — since the system couldn't help, escalation is the recommended next step.
+
+8. Admin Escalation Dashboard
+The Escalation Dashboard is a shared, real-time view visible to all administrators simultaneously. It is the central command centre for handling cases that the AI could not resolve autonomously. It functions like a shared ticketing queue.
+
+8.1 How a Case Gets Escalated
+There are two paths to escalation:
+Path A: Automatic (System-Initiated)
+When the RAG engine selects the ESCALATE strategy (top similarity < 60%), the response itself recommends escalation and the "Escalate to Admin" button is highlighted prominently. The user clicks the button.
+Path B: Manual (User-Initiated)
+At any point in a conversation, even after a SYNTHESIZE or SINGLE_BEST response, the user can click "Escalate to Admin" if they feel the solution did not work or they want human confirmation.
+
+In both paths, the following occurs when the button is clicked:
+A small confirmation modal appears: "Escalate this query to an administrator? The full conversation context will be shared."
+User confirms.
+Backend creates an escalations row with status = "pending".
+The chat_sessions row is updated: is_escalated = true, escalation_status = "pending".
+A sidebar badge appears on the user's session indicating escalation is pending.
+All admins instantly see a new card appear on their Escalation Dashboard (via WebSocket push or polling every 30 seconds).
+
+8.2 Escalation Dashboard Layout
+
+8.3 Admin Provides a Solution (Escalation Resolution Flow)
+Admin reads the full conversation context in the Case Detail panel.
+Admin clicks "Give Solution".
+A dialogue box opens — identical in structure to the "Log This Case" dialogue (Section 7.2) but with all fields fully editable.
+The pre-filled fields are populated from the context snapshot: query text as Observation, escalated session content as context.
+Admin fills in: Actual Bug, Solution, Bug Type, RIG ID, Reported By, Status, Priority Level, Time to Resolve, Additional Notes.
+Admin clicks Submit.
+Backend updates the escalations row: status = "resolved", admin_solution filled, resolved_at timestamped.
+A knowledge_log row is created from the admin-entered data.
+Celery worker appends the row to the XLSX file and indexes it in ChromaDB.
+The escalation badge in the user's sidebar changes from "Pending" to "Resolved".
+An in-app notification appears for the original user: "An administrator has provided a solution to your escalated query."
+The user can return to the session and see the admin's solution appended to the conversation thread as a special "Admin Response" message.
+
+9. Admin Knowledge Base Management
+9.1 Adding a New Bug Suo Moto
+An administrator can proactively add a new bug/solution record without it being triggered by a user query. This is the "suo moto" path — the admin uses their expertise to pre-populate the knowledge base before users even encounter the issue.
+
+The flow is accessible from the Admin UI under Knowledge Base → Add New Record:
+Admin clicks "Add New Bug Record" in the Knowledge Management section.
+The same dialogue box opens, but with all fields blank (nothing pre-filled).
+Admin fills in: Date, Observation, Actual Bug, Solution, Bug Type, Reported By, RIG ID, Environment, Status, Priority, Notes.
+Admin clicks Submit.
+Backend creates a knowledge_log row with logged_by_user_id = admin's ID and reviewed_by_admin_id = same admin.
+Celery worker appends to XLSX and indexes in ChromaDB.
+The new record is immediately available for retrieval in all future user queries.
+
+9.2 Knowledge Base Browser
+The Admin UI includes a searchable, paginated view of all records in the knowledge base:
+Admin can search by case ID, bug type, RIG ID, date range, or keyword.
+Each row in the table shows: Case ID, Date, Bug Type, RIG, Observation snippet, Solution snippet, Source (Original CSV / User-logged / Admin-added / Escalation-resolved), ChromaDB status.
+Admin can click any record to open a full detail view.
+Admin can edit any record — changes are written back to the XLSX file and ChromaDB is re-indexed for that case.
+Admin can delete a record — it is soft-deleted (hidden from retrieval) with an audit log entry, not permanently removed.
+Admin can trigger a full re-index of ChromaDB from the XLSX file via a "Re-Index Knowledge Base" button (useful after bulk edits).
+
+10. RAG Pipeline: Approach 3 — Feedback-Augmented Hybrid Retrieval
+This section describes the confirmed retrieval approach. Every time a user submits a query, the following pipeline executes.
+
+10.1 The Four-Signal Scoring Formula
+
+
+10.2 Relevance Score Update Formula
+
+
+10.3 Adaptive Weight Adjustment
+The base weights (α=0.40, β=0.30, γ=0.20, δ=0.10) shift contextually based on query characteristics:
+
+10.4 Retrieval Pipeline Steps
+User query arrives at POST /api/chat/message.
+The query text is embedded using the local SentenceTransformers model into a 384-dimensional vector.
+Query context is analysed to determine if adaptive weight adjustment applies.
+ChromaDB vector search retrieves the top 20 candidate documents by raw cosine similarity.
+For each candidate, the final hybrid score is computed using the four-signal formula.
+Candidates are re-sorted by final_score descending.
+The top 5 documents by final_score are passed to the synthesis stage (Approach 2).
+ChromaDB metadata for each retrieved document is updated: total_retrievals incremented.
+
+11. RAG Pipeline: Approach 2 — LLM-Based Meta-Reasoning
+After retrieval, the system uses a two-stage LLM architecture to decide how to synthesise the answer and then generate it. The first stage (Strategy Selection) uses a lightweight Mistral 7B model for speed. The second stage (Content Generation) uses the main Llama 3 70B model for quality.
+
+11.1 Stage 1: Strategy Selection (Mistral 7B)
+The fast LLM receives a structured meta-analysis prompt containing the query, the top-5 retrieved cases (truncated summaries), and the similarity/score breakdown. It returns a JSON object:
+
+11.2 Strategy Definitions & When They Apply
+
+11.3 Stage 2: Content Generation (Llama 3 70B)
+Once the strategy is known, the main LLM receives a fully constructed prompt built from the appropriate template for that strategy. The prompt includes: the original query, the strategy choice and reasoning from Stage 1, the full text of the top-k retrieved cases, and explicit instructions on how to format the response.
+
+The generated response is returned to the API, stored as a chat_messages row with strategy_used and strategy_confidence populated, and streamed token-by-token to the frontend for a live-typing effect.
+
+11.4 Hallucination Guard
+Before the response is shown to the user, a lightweight post-processing check verifies that all factual claims in the response can be traced back to at least one of the retrieved source documents. If the check detects claims with no source grounding, it appends a warning banner: "Note: parts of this response could not be verified against known cases. Please verify before applying."
+
+12. Re-Learning & Continuous Improvement Pipeline
+The re-learning pipeline is what makes the system self-improving. It runs asynchronously via Celery workers so it never blocks the user-facing API. The pipeline has two distinct update cycles: an immediate micro-update after every feedback event, and a periodic batch re-index.
+
+12.1 Immediate Micro-Update (Per Feedback Event)
+Triggered within seconds of every feedback event (helpful click, not-helpful click, escalation):
+Celery worker receives the task from the queue.
+Fetches the feedback_events record to get: message_id, case_ids (retrieved cases), feedback_type.
+For each case_id in retrieved_case_ids of the message, computes the feedback weight (see Section 10.2).
+Fetches the current metadata for that case from ChromaDB.
+Applies the decay formula to the existing relevance_score.
+Adds the feedback weight.
+Clamps to [0.1, 2.0].
+Updates the ChromaDB metadata for that case with the new relevance_score, updates total_retrievals, positive_feedback or negative_feedback counters.
+Updates last_feedback_date to today.
+Task completes. Total processing time: < 2 seconds per feedback event.
+
+12.2 Periodic Knowledge Base Re-Index (Nightly Batch)
+A nightly cron job (scheduled for 2:00 AM local time when system is idle) runs the following:
+Queries knowledge_log for all records where chroma_indexed = false (new records logged since last run).
+For each un-indexed record, generates an embedding from the combined text of observation + actual_bug + solution.
+Inserts or updates the document in ChromaDB with full metadata.
+Sets chroma_indexed = true for the processed records.
+Queries knowledge_log for records where csv_written = false and appends them to the XLSX file in batch.
+Creates a timestamped backup of the XLSX file (XLSX_backup_YYYY-MM-DD.xlsx).
+Writes a nightly re-index report to the system log.
+
+12.3 Manual Re-Index (Admin Triggered)
+An administrator can trigger a full re-index at any time from the Knowledge Base management page. This is useful after:
+Bulk editing of records in the knowledge_log table directly.
+Correcting errors in the XLSX file.
+Restoring from a backup after data corruption.
+The full re-index drops all existing ChromaDB documents and re-builds the collection from scratch from the XLSX file.
+
+13. API Architecture & Endpoint Catalogue
+All API routes are prefixed with /api. The backend is a FastAPI application with automatic OpenAPI documentation available at /api/docs (restricted to admin users in production).
+
+
+14. UI/UX Design Specification
+14.1 User Interface — Field User
+
+14.2 Admin Interface — Additional UI Regions
+
+15. Security Architecture for Air-Gapped Systems
+15.1 Network Isolation
+The system is deployed on an internal network segment with no outbound internet access. Nginx listens on the internal network interface only.
+All inter-service communication (FastAPI ↔ PostgreSQL ↔ ChromaDB ↔ Redis ↔ Ollama) happens over localhost or an internal Docker network.
+No DNS lookups to external domains occur at runtime. All model weights and Python packages are pre-downloaded during a one-time setup phase.
+
+15.2 Authentication Security
+Passwords are stored as bcrypt hashes (cost factor 12) — the plaintext password is never persisted.
+JWT tokens use HS256 with a 256-bit secret key generated at deployment time and stored in an environment variable — never hardcoded.
+Access tokens expire after 60 minutes. Refresh tokens expire after 7 days.
+Tokens are stored in HTTP-only, SameSite=Strict, Secure cookies — not localStorage — to prevent XSS theft.
+All API endpoints validate the JWT signature and expiry before processing any request.
+Role claims in the JWT are validated server-side on every protected endpoint. Client-side role rendering is a UX convenience only.
+
+15.3 Data Access Controls
+Users can only query their own sessions and messages. All database queries for chat data include a WHERE user_id = :current_user_id filter enforced at the ORM layer.
+Admin endpoints check for role = "admin" in the JWT claims; non-admin requests receive HTTP 403.
+The knowledge_log table tracks who created and who reviewed every record — full audit trail.
+Soft-deletes (is_active flags) rather than hard deletes preserve data integrity for audit purposes.
+
+15.4 Application Security
+All database queries use parameterised statements via SQLAlchemy — SQL injection is not possible.
+All user-supplied text is sanitised before being included in LLM prompts — prompt injection is mitigated.
+File uploads (if enabled) are restricted to .xlsx and .csv extensions with MIME type validation.
+The XLSX file on disk is owned by the application user only and not served directly via HTTP.
+All inter-service communication uses TLS certificates from an internal PKI.
+
+16. Data Flow Diagrams
+16.1 Query Processing Flow (End-to-End)
+
+16.2 Feedback-to-Knowledge Flow
+
+17. Implementation Roadmap & Phase Plan
+
+
+17.1 Success Criteria
+
+
+End of Document — RIG Troubleshooting Chatbot: End-to-End System Implementation Plan
+Version 1.0  |  March 2026  |  Internal – Air-Gapped Deployment

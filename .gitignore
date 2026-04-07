@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+*.egg-info/
+
+# Environment
+.env
+.env.local
+docker/.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Data (local only, not in repo)
+data/
+backend/data/chromadb/
+backend/data/knowledge_base/*.xlsx
+backend/data/knowledge_base/*.csv
+*.db
+*.sqlite
+
+# Logs
+logs/
+*.log
+
+# Node
+node_modules/
+dist/
+build/
+.vite/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+.dockerignore

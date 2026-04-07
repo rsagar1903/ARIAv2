@@ -1,0 +1,71 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: rig_postgres_dev
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: sagar
+      POSTGRES_DB: rig_system_dev
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+      - ../database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    container_name: rig_redis_dev
+    ports:
+      - "6379:6379"
+
+  # Backend in development mode (hot reload)
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+      target: development  # Multi-stage build
+    container_name: rig_backend_dev
+    environment:
+      DATABASE_URL: postgresql://postgres:sagar@postgres:5432/rig_system_dev
+      REDIS_URL: redis://redis:6379/0
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      OLLAMA_MODEL: llama3:8b
+      SECRET_KEY: dev-secret-key-not-for-production
+      DEBUG: "true"
+    volumes:
+      - ../backend:/app  # Mount source for hot reload
+      - backend_cache:/root/.cache
+    ports:
+      - "8000:8000"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    depends_on:
+      - postgres
+      - redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Frontend in development mode (hot reload)
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      target: development
+    container_name: rig_frontend_dev
+    volumes:
+      - ../frontend:/app  # Mount source for hot reload
+      - /app/node_modules  # Anonymous volume for node_modules
+    ports:
+      - "5173:5173"  # Vite dev server
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    command: npm run dev -- --host
+
+volumes:
+  postgres_dev_data:
+  backend_cache:
+
+networks:
+  default:
+    name: rig_network_dev
