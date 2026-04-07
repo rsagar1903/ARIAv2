@@ -2,6 +2,12 @@
 
 An air-gapped-ready troubleshooting assistant powered by retrieval and local LLM inference.
 
+## Technician Quick Link
+
+For organization machine deployment and first-time setup, use:
+- [Technician Setup Guide](docs/TECHNICIAN_SETUP.md)
+- [Handover and Signoff](docs/PHASE_6_HANDOVER_AND_SIGNOFF.md)
+
 ## Features
 
 - **Hybrid Retrieval (Approach 3)**: Multi-signal ranking combining similarity, feedback-driven relevance, recency, and popularity
